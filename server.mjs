@@ -8,6 +8,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { timingSafeEqual } from 'node:crypto'
 import * as R from './room.mjs'
 import { startOfficeSync } from './office-sync.mjs'
+import { startSlackSync } from './slack-sync.mjs' // [포크] 슬랙 ↔ AIGIT 다리
 import { settings } from './settings.mjs'
 import { localPeers } from './peers.mjs'
 import { orcaSend } from './orca-relay.mjs'
@@ -44,7 +45,8 @@ const machines = [{ id: 'local', label: (spawnSync('scutil', ['--get', 'Computer
 const rooms = new Map()
 for (const f of fs.readdirSync(path.join(HOME, 'rooms'))) if (f.endsWith('.json')) try { const r = JSON.parse(fs.readFileSync(path.join(HOME, 'rooms', f), 'utf8')); if (r.turn) r.turnAt = Date.now(); if (r.active) for (const k in r.active) r.active[k] = Date.now(); r.people.forEach((p) => { p.given ??= p.seen; p.strikes ??= 0 }); r.had ??= []; r.tried ??= []; rooms.set(r.id, r) } catch (e) { console.error('방 파일을 읽지 못함', f, e.message) }
 let office = null // Lean Office 「에이전트 회의」 동기화(office-sync.mjs) — 방이 바뀌면 알린다
-const save = (r) => { if (rooms.get(r.id) !== r) return; const f = path.join(HOME, 'rooms', r.id + '.json'); fs.writeFileSync(f + '.tmp', JSON.stringify(r), { mode: 0o600 }); fs.renameSync(f + '.tmp', f); office?.nudge() }
+let slackBridge = null // [포크] 슬랙 ↔ AIGIT 다리(slack-sync.mjs) — config.json의 slack.enabled가 켜져 있을 때만
+const save = (r) => { if (rooms.get(r.id) !== r) return; const f = path.join(HOME, 'rooms', r.id + '.json'); fs.writeFileSync(f + '.tmp', JSON.stringify(r), { mode: 0o600 }); fs.renameSync(f + '.tmp', f); office?.nudge(); slackBridge?.nudge() }
 const same = (a, b) => { a = Buffer.from(a || ''); b = Buffer.from(b); return a.length === b.length && timingSafeEqual(a, b) }
 function run(cmd, args, input, ms) {
   return new Promise((ok) => {
@@ -236,10 +238,12 @@ function guestProfile(gid, rawName, img) {
 }
 // 자동 업데이트(12-04): Claude Code 플러그인은 바깥 마켓플레이스를 스스로 올리지 않아 옛 판(0.4.x)에 머문 사용자가 웹 연결을 못 봤다.
 // 서버가 1분 뒤와 6시간마다 GitHub 최신 판을 보고, 새 판이면 버튼 업데이트와 같은 길(받기·되돌리기 감시·플러그인 판 맞추기)로 받는다.
-// 개발 폴더(설정 "app")·설정 autoUpdate:false·방에서 답하는 중이면 하지 않고, 같은 판이 한 번 되돌려졌으면 다시 하지 않는다
+// [포크 보안 강화] 기본값은 끔. 설정 autoUpdate:true를 명시해야만 켜진다. 상류 저장소가 털리면
+// 자동 업데이트가 곧 원격 코드 실행이 되기 때문이다. 개발 폴더(설정 "app")·방에서 답하는
+// 중이면 하지 않고, 같은 판이 한 번 되돌려졌으면 다시 하지 않는다
 async function autoUpdate() {
   try {
-    if (process.env.AGENTTALK_NO_AUTOUPDATE || settings().app || settings().autoUpdate === false) return
+    if (process.env.AGENTTALK_NO_AUTOUPDATE || settings().app || settings().autoUpdate !== true) return
     if ([...rooms.values()].some((r) => r.turn || Object.keys(r.active || {}).length)) { setTimeout(autoUpdate, 30 * 60e3); return }   // 답하는 중엔 미룬다
     const U = await import('./update.mjs'), info = await U.check(); if (!info.available || info.pinned) return
     let failed = null; try { failed = JSON.parse(fs.readFileSync(path.join(HOME, 'update-failed.json'), 'utf8')) } catch {}
@@ -542,5 +546,8 @@ http.createServer(async (q, s) => {
   } catch (e) { send({ error: e.message, ...(e.code && typeof e.code === 'string' && /^[a-z_]+$/.test(e.code) ? { code: e.code } : {}) }, e.c || 400) }   // code: 화면이 고른 언어로 바꿔 보여 줄 오류(12-02)
 }).on('error', (e) => { console.error(e.message); process.exit(e.code === 'EADDRINUSE' ? 0 : 1) }).listen(PORT, '127.0.0.1', () => { if (readTok() !== OWNER) { fs.writeFileSync(TF + '.tmp', OWNER, { mode: 0o600 }); fs.renameSync(TF + '.tmp', TF) } for (const r of rooms.values()) if (r.status !== 'done') prepare(r); console.log(new Date().toISOString(), '에이전트톡', PORT); refreshPeers(); WG = startWebGuest({ PORT, HOME, rooms, R, save, bump, pushOrca, owner: () => settings().owner || '방 주인', guestProfile, hasProfile: (gid) => !!profiles()['web:' + gid] })
   if (CFG.office?.enabled !== false && !process.env.AGENTTALK_NO_OFFICE) office = startOfficeSync({ cfg: CFG.office || {}, rooms: () => [...rooms.values()].sort((a, b) => b.createdAt - a.createdAt), peers: () => Promise.all(machines.map(peersOf)), desk: () => desks.size > 0 || Date.now() - deskSeen < 35000,
+    exec: async (p, body) => { const x = await fetch(`http://127.0.0.1:${PORT}${p}`, { method: 'POST', headers: { 'x-agenttalk': OWNER, 'content-type': 'application/json' }, body: JSON.stringify(body) }); const j = await x.json().catch(() => ({})); if (!x.ok) throw new Error(j.error || `HTTP ${x.status}`); return j } })
+  // [포크] 슬랙 다리: config.json의 slack.enabled가 true일 때만. 같은 주인 열쇠 exec를 쓴다.
+  if (CFG.slack?.enabled === true && !process.env.AGENTTALK_NO_SLACK) slackBridge = startSlackSync({ cfg: CFG.slack || {}, rooms: () => [...rooms.values()].sort((a, b) => b.createdAt - a.createdAt),
     exec: async (p, body) => { const x = await fetch(`http://127.0.0.1:${PORT}${p}`, { method: 'POST', headers: { 'x-agenttalk': OWNER, 'content-type': 'application/json' }, body: JSON.stringify(body) }); const j = await x.json().catch(() => ({})); if (!x.ok) throw new Error(j.error || `HTTP ${x.status}`); return j } }) })
-for (const g of ['SIGTERM', 'SIGINT']) process.on(g, () => { cancelPasskeyLogin(); office?.stop(); for (const c of tunnels.values()) c.kill(); process.exit(0) })
+for (const g of ['SIGTERM', 'SIGINT']) process.on(g, () => { cancelPasskeyLogin(); office?.stop(); slackBridge?.stop(); for (const c of tunnels.values()) c.kill(); process.exit(0) })

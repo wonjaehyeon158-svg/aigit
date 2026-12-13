@@ -1,5 +1,6 @@
 {
   "owner": "",
   "machines": [],
-  "office": { "enabled": false }
+  "office": { "enabled": false },
+  "slack": { "enabled": false, "towerUrl": "https://research-control-tower.vercel.app", "roomId": "", "secret": "" }
 }
