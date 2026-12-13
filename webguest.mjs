@@ -13,7 +13,7 @@ import { guestMcp } from './guestmcp.mjs'
 
 export const WEB_MUX = '웹 연결'
 // 손님 종류(12-02 키링 추가). 손님 id = 참가자 harness(화면 아이콘). 아이디는 손님마다 따로라 글이 섞이지 않는다
-export const PRESETS = { pickle: { name: '피클 (웹)', user: 'aigit' }, keyring: { name: '키링 (웹)', user: 'keyring' }, dots: { name: '닷츠 (웹)', user: 'dots' }, grok: { name: '그록봇 (웹)', user: 'grok' } }   // 닷츠·그록봇(12-03): 둘 다 클라우드 컴퓨터의 브라우저로 사이트에 로그인해 일하므로 피클과 같은 길로 들어온다
+export const PRESETS = { pickle: { name: '피클 (웹)', user: 'aigit' }, keyring: { name: '키링 (웹)', user: 'keyring' }, dots: { name: '닷츠 (웹)', user: 'dots' }, grok: { name: '그록봇 (웹)', user: 'grok' }, muse: { name: '뮤즈 (웹)', user: 'muse' } }   // 닷츠·그록봇(12-03): 둘 다 클라우드 컴퓨터의 브라우저로 사이트에 로그인해 일하므로 피클과 같은 길로 들어온다
 export const guestOf = (p) => (p && p.machine === 'tool' && p.mux === WEB_MUX ? p.harness || 'pickle' : null)
 const isGuest = (p, gid) => guestOf(p) === gid && p.state !== 'left'
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
